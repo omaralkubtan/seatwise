@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 164" fill="none">
+ <defs>
+   <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#afa3fb"/></pattern>
+   <linearGradient id="cover" x2="1" y2="1"><stop stop-color="#8173f2"/><stop offset="1" stop-color="#5941cb"/></linearGradient>
+ </defs>
+ <path d="M62 164c-1-42 35-80 78-80 26 0 51-58 109-58 71 0 74 65 105 65 29 0 49 44 43 73" fill="#dedaff"/>
+ <circle cx="343" cy="65" r="55" fill="url(#dots)" opacity=".65"/>
+ <path d="M4 121c97 40 138-117 59-74-58 34 55 96 91 32M329 113c50 11 87-22 78-73" stroke="#a398e2" stroke-width="1.6" stroke-dasharray="5 5" stroke-linecap="round"/>
+ <ellipse cx="232" cy="145" rx="142" ry="8" fill="#bfb7ef" opacity=".66"/>
+ <g stroke="#392f83" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round">
+  <g transform="rotate(-3 208 107)">
+   <path d="m134 105 134-15 35 13v31l-134 7-37-10q-14-14 2-26" fill="#8975ea"/>
+   <path d="m166 114 137-11q-8 14 0 27l-137 9q-17-10 0-25" fill="#fffdf8"/>
+   <path d="m166 114-33-9m23 29-30-9m49-2 116-10m-103 17 103-8" stroke="#c0b8ed" stroke-width="1.5"/>
+   <path d="m251 107-1 26 9-6 9 6v-27" fill="#ffb758"/>
+  </g>
+  <g transform="rotate(5 209 87)">
+   <path d="m136 76 134-10 44 10v26l-133 12-45-12z" fill="#ffbf68"/>
+   <path d="m181 88 133-12q-9 10 0 23l-133 12q-11-12 0-23" fill="#fffcf6"/>
+   <path d="m181 88-45-12m14 5v21m5-19v21"/>
+   <path d="m36 0 109-10m-90 15 89-8" transform="translate(157 96)" stroke="#ddcadd" stroke-width="1.4"/>
+  </g>
+  <path d="M154 52v25q38 30 89 2l4-29" fill="#4c39ae"/>
+  <path d="M159 62v14q14 10 31 11" stroke="#897af1" stroke-width="3"/>
+  <path d="m111 47 96-30 85 32-91 33-90-31z" fill="#392f83"/>
+  <path d="m111 47 96-31 85 30-91 32z" fill="url(#cover)"/>
+  <path d="m145 43 62-21 39 14" stroke="#a99bff"/>
+  <path d="m201 47-62 6-12 14-1 26" stroke="#392f83" stroke-width="6"/>
+  <path d="m201 47-62 6-12 14-1 26" stroke="#ffca65" stroke-width="3"/>
+  <ellipse cx="201" cy="46" rx="8" ry="4" fill="#ffc25b"/>
+  <path d="m122 93-8 19q7 6 18 2l-3-21z" fill="#ffc760"/>
+  <circle cx="126" cy="91" r="5.5" fill="#ffa84c"/>
+  <g transform="rotate(27 336 76)">
+   <rect x="326" y="24" width="19" height="95" rx="4" fill="#ffbb5c"/>
+   <path d="M326 39V28q0-6 6-6h7q6 0 6 6v11" fill="#fc91a0"/>
+   <path d="M326 36h19v9h-19z" fill="#fff"/>
+   <path d="M332 46v70" stroke="#ffe2aa" stroke-width="4"/>
+   <path d="M326 118h19l-9 22z" fill="#fff1d3"/>
+   <path d="m332 132 4 8 3-8z" fill="#392f83"/>
+  </g>
+ </g>
+ <path d="m93 69 4 11 10 3-10 4-4 10-4-10-11-4 11-3zM299 16l3 7 7 3-7 2-3 8-3-8-7-2 7-3z" fill="#ffb24a"/>
+ <path d="m379 100 3 10 11 4-11 3-3 11-4-11-10-3 10-4zM135 11l3 7 7 2-7 3-3 7-2-7-7-3 7-2z" fill="#8571e9"/>
+</svg>
