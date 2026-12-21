@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: seatwise
+      POSTGRES_USER: seatwise
+      POSTGRES_PASSWORD: local-demo
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - seats:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U seatwise -d seatwise"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    environment:
+      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo
+    ports:
+      - "127.0.0.1:5080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  seats:

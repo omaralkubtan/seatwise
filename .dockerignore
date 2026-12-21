@@ -1,0 +1,5 @@
+**
+!Seatwise.Api/
+!Seatwise.Api/**
+Seatwise.Api/bin/
+Seatwise.Api/obj/
