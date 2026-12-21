@@ -41,8 +41,8 @@ public static class Queries
             SELECT DISTINCT subject FROM sessions WHERE starts_at>statement_timestamp() ORDER BY subject;
             SELECT count(*) {filter};
             SELECT s.id, subject, starts_at AS "startsAt", ends_at AS "endsAt", fee, capacity,
-                capacity - (SELECT count(*) FROM booking_state b
-                    WHERE b.session_id=s.id AND state IN ('held','pending','confirmed')) AS available
+                capacity - (SELECT count(*) FROM booking_state b WHERE b.session_id=s.id
+                    AND status IN ('held','pending','confirmed') AND state <> 'expired') AS available
             {filter}
             ORDER BY starts_at, id LIMIT @size OFFSET @skip
             """, args);

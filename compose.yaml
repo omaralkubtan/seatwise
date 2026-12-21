@@ -23,5 +23,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      target: tests
+    environment:
+      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo
+    depends_on:
+      db:
+        condition: service_healthy
 volumes:
   seats:

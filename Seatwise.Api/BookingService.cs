@@ -8,12 +8,13 @@ public sealed class BookingService(NpgsqlDataSource db)
     private sealed record Session(int Capacity, DateTime StartsAt, DateTime EndsAt);
     private sealed record Booking(int SessionId, string Status, DateTime ExpiresAt);
 
-    // Each command acquires the same session lock first. Under READ COMMITTED the
+    // Seat changes acquire the same session lock first. Under READ COMMITTED the
     // next statement sees the previous holder's commit, even if we had to wait.
     private async Task<T> InSession<T>(int sessionId, Func<NpgsqlConnection, Session, DateTime, Task<T>> change)
     {
         await using var connection = await db.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
+        await connection.ExecuteAsync("SET LOCAL lock_timeout = '2s'");
         var session = await connection.QuerySingleOrDefaultAsync<Session>("""
             SELECT capacity, starts_at AS StartsAt, ends_at AS EndsAt
             FROM sessions WHERE id = @sessionId FOR UPDATE
@@ -46,21 +47,21 @@ public sealed class BookingService(NpgsqlDataSource db)
                 """, new { sessionId, studentId, until });
         });
 
-    private static async Task<Booking> Find(NpgsqlConnection connection, Guid id, int studentId) =>
-        await connection.QuerySingleOrDefaultAsync<Booking>("""
-            SELECT session_id AS SessionId, status, expires_at AS ExpiresAt
-            FROM bookings WHERE id = @id AND student_id = @studentId
-            """, new { id, studentId }) ?? throw new RuleError("Booking not found.", 404);
-
     private async Task<T> WithBooking<T>(Guid id, int studentId,
         Func<NpgsqlConnection, Session, Booking, DateTime, Task<T>> change)
     {
         int sessionId;
         await using (var lookup = await db.OpenConnectionAsync())
-            sessionId = (await Find(lookup, id, studentId)).SessionId;
-        return await InSession(sessionId, async (connection, session, now) =>
+            sessionId = await lookup.QuerySingleOrDefaultAsync<int?>(
+                "SELECT session_id FROM bookings WHERE id=@id AND student_id=@studentId", new { id, studentId })
+                ?? throw new RuleError("Booking not found.", 404);
+        return await InSession(sessionId, async (connection, session, _) =>
         {
-            var booking = await Find(connection, id, studentId);
+            var booking = await connection.QuerySingleAsync<Booking>("""
+                SELECT session_id AS SessionId, status, expires_at AS ExpiresAt
+                FROM bookings WHERE id=@id AND student_id=@studentId FOR UPDATE
+                """, new { id, studentId });
+            var now = await connection.ExecuteScalarAsync<DateTime>("SELECT clock_timestamp()");
             if (booking.Status is "held" or "pending" && now >= booking.ExpiresAt)
                 throw new RuleError("Your hold expired. Please choose a seat again.");
             return await change(connection, session, booking, now);
@@ -74,15 +75,28 @@ public sealed class BookingService(NpgsqlDataSource db)
             return await connection.ExecuteAsync("UPDATE bookings SET status='cancelled' WHERE id=@id", new { id });
         });
 
-    public Task<Guid> Submit(Guid id, int studentId, string? answer) =>
-        WithBooking(id, studentId, async (connection, session, booking, now) =>
-        {
-            var text = Rules.ValidateAnswer(booking.Status, now, session.StartsAt, session.EndsAt, answer);
-            return await connection.QuerySingleOrDefaultAsync<Guid?>("""
-                INSERT INTO submissions(booking_id, answer, submitted_at) VALUES (@id,@text,@now)
-                ON CONFLICT (booking_id) DO NOTHING RETURNING receipt
-                """, new { id, text, now }) ?? throw new RuleError("Already submitted. See My bookings for your receipt.");
-        });
+    public async Task<Guid> Submit(Guid id, int studentId, string? answer)
+    {
+        // Different students can submit concurrently. Only lock the owner's booking.
+        await using var connection = await db.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await connection.ExecuteAsync("SET LOCAL lock_timeout = '2s'");
+        var exam = await connection.QuerySingleOrDefaultAsync<Exam>("""
+            SELECT b.status, s.starts_at AS StartsAt, s.ends_at AS EndsAt
+            FROM bookings b JOIN sessions s ON s.id=b.session_id
+            WHERE b.id=@id AND b.student_id=@studentId FOR UPDATE OF b
+            """, new { id, studentId }) ?? throw new RuleError("Booking not found.", 404);
+        var now = await connection.ExecuteScalarAsync<DateTime>("SELECT clock_timestamp()");
+        var text = Rules.ValidateAnswer(exam.Status, now, exam.StartsAt, exam.EndsAt, answer);
+        var receipt = await connection.QuerySingleOrDefaultAsync<Guid?>("""
+            INSERT INTO submissions(booking_id, answer, submitted_at) VALUES (@id,@text,@now)
+            ON CONFLICT (booking_id) DO NOTHING RETURNING receipt
+            """, new { id, text, now }) ?? throw new RuleError("Already submitted. See My bookings for your receipt.");
+        await transaction.CommitAsync();
+        return receipt;
+    }
+
+    private sealed record Exam(string Status, DateTime StartsAt, DateTime EndsAt);
 
     public Task<string> Pay(Guid id, int studentId, PaymentRequest request) =>
         WithBooking(id, studentId, async (connection, session, booking, now) =>

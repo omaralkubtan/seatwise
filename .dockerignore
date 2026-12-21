@@ -3,3 +3,8 @@
 !Seatwise.Api/**
 Seatwise.Api/bin/
 Seatwise.Api/obj/
+!Seatwise.Tests/
+!Seatwise.Tests/**
+Seatwise.Tests/bin/
+Seatwise.Tests/obj/
+!Seatwise.sln

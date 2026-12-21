@@ -30,6 +30,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_booking
 CREATE INDEX IF NOT EXISTS confirmed_by_session
     ON bookings (session_id, student_id) INCLUDE (id) WHERE status = 'confirmed';
 CREATE INDEX IF NOT EXISTS student_history ON bookings (student_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS unpaid_deadlines
+    ON bookings (session_id, expires_at) WHERE status IN ('held','pending');
 
 CREATE TABLE IF NOT EXISTS payments (
     id uuid PRIMARY KEY, -- client-generated idempotency key

@@ -103,7 +103,7 @@ async function load(quiet = false) {
     const active = b => ['held', 'pending', 'confirmed'].includes(b.status);
     if (catalog) {
       if (!quiet) $('#filters').innerHTML = filters(catalog.subjects, subject, day, catalog.total);
-      else if ($('.count')) $('.count').textContent = catalog.total + ' sessions';
+      else if ($('.count')) $('.count').textContent = catalog.total + (catalog.total === 1 ? ' session' : ' sessions');
       const cards = catalog.items.map(s => sessionCard(s, bookings.find(b => b.sessionId === s.id && active(b))));
       $('#content').innerHTML = cards.length ? '<div class="grid">' + cards.join('') + '</div>'
         : '<div class="empty">No matching exams. Try a different subject or date.</div>';
@@ -196,7 +196,11 @@ async function action(name, id) {
     case 'receipt': receipt(b.receipt); break;
     case 'close': dialog.close(); break;
     case 'clear': subject = day = ''; page = 1; load(); break;
-    case 'next': cursors[page++] = next; load(); break;
+    case 'next':
+      if (view === 'staff') cursors[page] = next;
+      page++;
+      load();
+      break;
     case 'prev': page--; load(); break;
     case 'page': page = Number(id); load(); break;
     case 'refresh': load(); break;

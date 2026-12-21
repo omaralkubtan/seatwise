@@ -59,6 +59,61 @@ public class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Three_hundred_students_compete_for_twenty_seats()
+    {
+        var session = await Session();
+        await admin.ExecuteAsync("""
+            UPDATE sessions SET capacity=20 WHERE id=@session;
+            INSERT INTO students SELECT i,'Student '||i,i||'@example.test' FROM generate_series(101,400) i
+            """, new { session });
+        var service = factory.Services.GetRequiredService<BookingService>();
+        var attempts = Enumerable.Range(101, 300).Select(async student =>
+        {
+            try { await service.Hold(session, student); return true; }
+            catch (RuleError e) when (e.Status == 409) { return false; }
+        });
+        var outcomes = await Task.WhenAll(attempts);
+        Assert.Equal(20, outcomes.Count(success => success));
+        Assert.Equal(20, await admin.ExecuteScalarAsync<int>(
+            "SELECT count(DISTINCT student_id) FROM bookings WHERE session_id=@session", new { session }));
+    }
+
+    [Fact]
+    public async Task Lock_contention_returns_a_retryable_response_without_consuming_a_seat()
+    {
+        var session = await Session();
+        await using var tx = await admin.BeginTransactionAsync();
+        await admin.ExecuteAsync("SELECT id FROM sessions WHERE id=@session FOR UPDATE", new { session });
+        var response = await alex.PostAsync($"/api/sessions/{session}/hold", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.NotNull(response.Headers.RetryAfter);
+        await tx.RollbackAsync();
+        await Hold(jamie, session);
+    }
+
+    [Fact]
+    public async Task Overload_rejects_excess_requests_and_keeps_answer_capacity()
+    {
+        var session = await Session();
+        var exam = await admin.ExecuteScalarAsync<Guid>(
+            "SELECT id FROM bookings WHERE student_id=1 AND status='confirmed'");
+        await using var tx = await admin.BeginTransactionAsync();
+        await admin.ExecuteAsync("LOCK TABLE sessions IN SHARE MODE");
+        // Block only writes to bookings, leaving the open exam readable.
+        await admin.ExecuteAsync("LOCK TABLE bookings IN SHARE MODE");
+        var requests = Enumerable.Range(0, 60).Select(i =>
+            alex.PostAsync($"/api/sessions/{session}/hold", null)).ToArray();
+        var rejected = await await Task.WhenAny(requests);
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.NotNull(rejected.Headers.RetryAfter);
+        var answer = await alex.PostAsJsonAsync($"/api/bookings/{exam}/submit", new { answer = "Valid answer" });
+        Assert.Equal(HttpStatusCode.Created, answer.StatusCode);
+        await tx.RollbackAsync();
+        var results = await Task.WhenAll(requests);
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.Created);
+    }
+
+    [Fact]
     public async Task Last_seat_has_one_winner_and_only_owner_can_cancel()
     {
         var session = await Session();

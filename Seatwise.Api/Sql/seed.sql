@@ -19,7 +19,9 @@ WITH subjects(n,subject,question,capacity,taken,fee) AS (VALUES
     SELECT subject,question,capacity,taken,fee,
            date_trunc('day',now(),'UTC') + (d + 1)*interval '24 hours' +
            (9 + (n%3)*3)*interval '1 hour' AS start_time
-    FROM generate_series(0,7) d JOIN subjects ON n/3 = d%2
+    FROM generate_series(0,7) d JOIN subjects ON n/3 = (d + COALESCE(
+        (SELECT (now() AT TIME ZONE 'UTC')::date - (min(starts_at) AT TIME ZONE 'UTC')::date
+         FROM sessions WHERE subject='Data Structures'), 0))%2
     UNION ALL
     SELECT 'Data Structures','Explain one benefit and one cost of using a hash table.',
            40,25,45,date_trunc('day',now(),'UTC')
