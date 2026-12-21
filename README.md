@@ -1,87 +1,105 @@
 # Seatwise
 
-A small exam registration app built with ASP.NET Core 10, Dapper, PostgreSQL and browser-native JavaScript. The same process serves the UI, JSON API and simulated payment worker.
+A local exam registration app with an ASP.NET Core 10 API, vanilla JavaScript UI, Dapper and PostgreSQL. The API also runs the simulated payment worker. [Design proposal](DESIGN.md) · [Performance measurements](PERFORMANCE.md) · [Security and failure handling](SECURITY.md)
 
-## Run locally
+## Run and sign in
 
-Install Docker with Compose v2 and start the engine. Ports 5080 and 55433 must be free. From the repository root run
+Prerequisites are Docker with Compose v2, a running Linux container engine and port 5080 available. From this repository's root run
 
 ```sh
 docker compose up --build -d
+docker compose ps
+docker compose exec api dotnet Seatwise.Api.dll issue alex
 ```
 
-Open [localhost:5080](http://localhost:5080). The first build downloads the images and NuGet packages. Check startup with `docker compose logs api`. Stop with `docker compose down`. Bookings survive restarts in a named volume. To intentionally erase this demo's data and start fresh, use `docker compose down -v` before starting it again.
+Open [localhost:5080](http://localhost:5080). Browse as a guest or select **Sign in** and paste the 32-character code printed by the last command. If the first build is still starting, check [readiness](http://localhost:5080/health/ready) and `docker compose logs api`. Re-run the issue command once ready.
 
-**Local demonstration only.** The profile selector sets an untrusted demo header. Anyone using the API can select either student or the staff profile. All data, fees and credentials are fictitious. Keep both services on loopback.
+Use `jamie` for the other student or `staff` for the report. Each code works once for ten minutes. Sign out before changing accounts. A new login invalidates the previous session for that account. Sessions last four hours. Use separate browser profiles if you want to view both roles side by side.
 
-### A three-minute walkthrough
+The demo operator has terminal access and can issue any demo identity. Treat the terminal and Docker daemon as trusted. All people, exams and fees are fictional. The API binds to loopback and PostgreSQL has no published host port. Keep this exercise local. It does not process real payments.
 
-1. As Alex, filter the catalog, inspect the remaining counts and try **Hold seat**. Close the payment dialog to keep the hold and return via **My bookings**.
-2. Select **Decline**. Retry the same hold with **Timeout, then approve**. Refresh the browser while pending. The simulated result becomes due after eight seconds and the page polls every two seconds. A confirmed future booking can be cancelled.
-3. Switch profiles in the upper right to Robin (staff). Choose today's **Data Structures** exam and find Alex among the students awaiting submission. Use the arrows to change pages.
-4. Switch back to Alex. Under **My bookings**, open the pre-confirmed Data Structures exam and submit an answer. Refresh to retrieve the same receipt. Check the report again. Alex is gone and Jamie is still eligible for the demo.
+### Three-minute walkthrough
 
-Startup adds sample sessions for the next eight UTC days and a pre-confirmed exam for the current UTC day. Restart the API on a new UTC day to seed that day's live example. The catalog contains upcoming sessions only.
+1. Filter by subject and date. Look at a full session and page through the results. As Alex, hold a seat. Closing checkout keeps the hold in **My bookings**.
+2. Before paying, run `docker compose exec api dotnet Seatwise.Api.dll simulate alex decline`. Select **Pay**. The hold remains available after the decline.
+3. Run `docker compose exec api dotnet Seatwise.Api.dll simulate alex late-approve`. Retry, refresh while pending and watch it confirm automatically. A confirmed future booking can be cancelled.
+4. Sign out. Issue a staff code with `docker compose exec api dotnet Seatwise.Api.dll issue staff`. Sign in and find Jamie on today's **Data Structures** report.
+5. Sign out and issue a code for Jamie. Under **My bookings** choose **Take exam**, type an answer and wait for **Draft saved**. Reopen the exam to recover it. Submit once. Refresh to see the receipt. Sign in with a new staff code to see Jamie disappear from the report.
 
-## Tests
+Startup adds upcoming sessions over eight UTC days and a pre-confirmed exam for the current UTC day. Restart the API on a new UTC day to add that day's example. The catalog only lists future starts. `docker compose down` stops the project while keeping data. Only for a deliberate reset of this demo, `docker compose down -v` also erases its named database volume.
 
-With Docker running, execute the entire suite from the repository root. No host SDK is needed.
+### Simulated provider
+
+The operator selects the next **new** payment for a student. The browser sends only an attempt UUID. For example, run the following command before pressing Pay.
+
+```sh
+docker compose exec api dotnet Seatwise.Api.dll simulate jamie late-decline
+```
+
+| Mode | Effect |
+| --- | --- |
+| `approve` | Confirm immediately. Default when no override is waiting |
+| `decline` | Retain the original hold deadline |
+| `late-approve`, `late-decline` | Return 202 pending immediately. A result becomes due after eight seconds |
+| `offline` | Return 503 before recording a charge. A retry is safe |
+| `no-response` | Keep pending through expiry, then void |
+
+A new override replaces the previous unconsumed override. The simulator models a timeout without keeping a network socket open. Attempts that reach settlement after expiry are voided, even if the worker was down.
+
+## Tests and measurement
 
 ```sh
 docker compose run --build --rm tests
+docker compose run --rm benchmark
 ```
 
-The test image uses the same source as the API. xUnit unit tests target the time boundaries and state rules. WebApplicationFactory integration tests use real PostgreSQL in a random schema per test and drop that schema afterwards. They cover concurrent holds, duplicated payments, delayed settlement, ownership, a complete submission flow, reporting and overload behavior.
+The first command runs all xUnit tests. Each integration test uses a unique schema in real PostgreSQL and removes it afterwards. The second command is optional. It creates a million bookings in a scratch schema and rolls back. Allow disk space and several minutes. See [measurements and limitations](PERFORMANCE.md). With Python 3.10+ and the local API running on 5080, `python bench/burst.py` exercises a read-only burst.
 
 ### Optional host development
 
-Use the .NET 10 SDK and PostgreSQL 15+ with an empty development database whose user can create schemas. To use only the Compose database, start `docker compose up -d db`. Stop the containerized API before binding the same port locally. In PowerShell run
+Use .NET 10 SDK and a separate PostgreSQL 15+ development database. The user must be able to create schemas. Supply your own connection through the environment and avoid committing credentials. Below is a PowerShell example with placeholders. Stop any other API using port 5080 first.
 
 ```powershell
-$env:ConnectionStrings__Seatwise = 'Host=127.0.0.1;Port=55433;Database=seatwise;Username=seatwise;Password=local-demo'
+$env:ConnectionStrings__Seatwise = 'Host=localhost;Database=seatwise;Username=<user>;Password=<password>'
 dotnet run --project Seatwise.Api --urls http://localhost:5080
 ```
 
-On macOS/Linux use `export ConnectionStrings__Seatwise='...'` with the same value. In a separate terminal, use `dotnet test` for all tests (defaults to the Compose database) or `dotnet test --filter "Category!=Integration"` for database-free tests. Set the same environment variable for a different test database.
+In a second terminal with the same environment run `dotnet run --project Seatwise.Api -- issue alex` or `dotnet test`. For database-free tests use `dotnet test --filter "Category!=Integration"`. On Linux/macOS set the environment variable with `export`. Compose runs PostgreSQL privately, so the host setup needs its own database.
 
-## Rules and trade-offs
+## Business rules
 
-- Each session has interchangeable seats and a fixed fee in whole USD. A student can hold one active seat per session. Different sessions can overlap. Holds expire at the earlier of five minutes and the start time. A declined attempt can be retried before that original deadline.
-- The mock simulates an immediate decision or a provider timeout. A timeout persists the attempt and returns HTTP 202 immediately. It does not keep a network call open. A worker checks due attempts once per second. Processing after expiry voids the attempt, even if the worker was down. Pending seats cannot be cancelled or paid for again. Confirmed seats are cancellable before the start and simulated fees are non-refundable.
-- An exam has one free-text question, available to confirmed owners during `[start, end)`. Answers must be nonblank and at most 4,000 UTF-16 code units. A submission is immutable. Its receipt remains in booking history. The database clock after lock acquisition decides acceptance.
-- A session row lock serializes changes to seat allocation. Under READ COMMITTED, a fresh count after acquiring that lock sees committed changes. All capacity writers must follow this protocol. Expired seats stop counting on reads even before the next hold cleans up stale rows. A partial unique index guards against duplicate active bookings.
-- Submission locks only its booking, so classmates can submit concurrently. The primary key of `submissions` is the booking ID. Duplicate submissions return 409. Fetch history if the response was lost.
-- The staff report uses an ordered student ID cursor and fetches one extra row to detect a next page. It reflects current data on each request. Refresh from page one to see earlier changes.
+- Seats are interchangeable within a session. Fees are fixed whole USD. Different sessions can overlap. A student may have one active seat per session and up to three unpaid holds in total. The deadline is the earlier of five minutes and the start time.
+- A hold permits up to five recorded attempts. Pending seats cannot be cancelled or paid for again. Confirmed bookings are cancellable before the start. Simulated fees are non-refundable.
+- Only a confirmed owner can open the one free-text question during `[start, end)`. The database clock decides. A final answer must be nonblank and at most 4,000 UTF-16 code units. A saved draft does not count as a submission. Drafts are versioned, cleared on submission and cleaned in batches after the exam closes.
+- A receipt is returned only after commit. Retrieve it in booking history. The report lists confirmed students with no submission and fetches one extra row to detect a next page. A new request reflects current data.
 
 ## API quick reference
 
-Send `X-Demo-User: alex`, `jamie` or `staff`. The catalog is public. POST bodies use JSON. IDs in braces are path parameters.
+All browser calls are same-origin. For login send JSON with the issued code and header `X-Seatwise: sign-in`. Retain the HTTP-only session cookie and use the returned `contextId` as the `X-Seatwise` header for every subsequent POST. A context identifier alone cannot authenticate a request. Keys, answers and codes belong outside URLs.
 
 | Method and route | Input or result |
 | --- | --- |
-| GET /api/sessions | Optional `subject`, `date=YYYY-MM-DD` (UTC), `page=1`. Six per page |
-| POST /api/sessions/{sessionId}/hold | Returns 201 with a booking UUID |
-| GET /api/bookings | Current student's history, effective status, available question and receipt |
-| POST /api/bookings/{id}/pay | `{"attemptId":"<new UUID>","scenario":"approve"}` |
-| POST /api/bookings/{id}/cancel | Returns 204 on release |
+| GET /api/sessions | Public. Optional `subject`, `date=YYYY-MM-DD` (UTC), `page=1`. Six per page |
+| POST /api/login | `{"code":"<one-time code>"}` |
+| GET /api/me · POST /api/logout | Current account and context · Revoke session |
+| POST /api/sessions/{sessionId}/hold | 201 with a booking UUID |
+| GET /api/bookings | Owner's history, status, eligibility and receipt |
+| POST /api/bookings/{id}/pay | `{"attemptId":"<UUID>"}` |
+| POST /api/bookings/{id}/cancel | 204 on release |
+| GET /api/bookings/{id}/question | Open question, private draft and revision |
+| POST /api/bookings/{id}/draft | `{"answer":"...","revision":0}` then use the returned revision |
 | POST /api/bookings/{id}/submit | `{"answer":"..."}` returns 201 with a receipt |
 | GET /api/staff/sessions | Session options for the report |
 | GET /api/staff/sessions/{sessionId}/missing | Optional `after=0&size=10`, maximum 100. Pass `next` as `after` |
+| GET /health/live · GET /health/ready | Process response · Database read check |
 
-Payment scenarios are `approve`, `decline`, `late-approve` and `late-decline`. Reuse the attempt UUID for a transport retry. The first stored outcome wins. Use a fresh UUID for a new attempt after a decline. A new attempt cannot pay a pending or confirmed booking. Recheck history after any ambiguous timeout.
+Reuse the same `attemptId` when the payment response is uncertain. Use a fresh one for a new attempt after a decline. Hold and submission also accept an optional `Idempotency-Key` UUID header. A retry with that key returns the original booking ID or receipt. A different answer cannot replace the original. If the outcome is uncertain, check history before starting a new operation.
 
-Expected errors include 400 for invalid input, 403 for a wrong role, 404 for an unknown or unowned booking, 409 for a conflicting transition, 429 for concurrency saturation and 503 for temporary database contention. Respect `Retry-After` on overload.
+Expected responses include 400 for invalid input, 401 for a missing or expired session, 403 for a wrong role or request context, 404 for an unknown or unowned resource, 409 for conflicting state, 429 for saturation and 503 for temporary unavailability. Respect Retry-After.
 
-## Where to start reading
+## Code map
 
-| File | Responsibility |
-| --- | --- |
-| [Program.cs](Seatwise.Api/Program.cs) | HTTP routes, demo identity, request budgets and error mapping |
-| [Rules.cs](Seatwise.Api/Rules.cs) | Business rules and deterministic provider scenarios |
-| [BookingService.cs](Seatwise.Api/BookingService.cs) | Transactions, payment worker and submission |
-| [Queries.cs](Seatwise.Api/Queries.cs) and [SQL](Seatwise.Api/Sql) | Read models, schema, seed and staff report |
-| [wwwroot](Seatwise.Api/wwwroot) | View rendering, browser interactions and styling |
-| [Performance notes](PERFORMANCE.md) | Reproducible query and concurrency experiments, limits and scaling |
-| [Design proposal](DESIGN.md) | Configurable booking products for other domains |
-
-For deployment beyond this exercise, replace demo identities with verified authentication and server-side authorization. Use managed secrets, TLS, versioned migrations, separate seed data, tested backups and monitoring. Real payments require verified provider events, reconciliation and a refund policy. The simulator makes no external calls.
+- [Program](Seatwise.Api/Program.cs) wires routes, limits and policies. [Access](Seatwise.Api/Access.cs), [Security](Seatwise.Api/Security.cs) and [Operator](Seatwise.Api/Operator.cs) cover enrollment, sessions and request checks.
+- [Rules](Seatwise.Api/Rules.cs) holds decisions and the provider model. [BookingService](Seatwise.Api/BookingService.cs) owns the transactions and worker.
+- [Queries](Seatwise.Api/Queries.cs) and [SQL](Seatwise.Api/Sql) contain the read models, schema, seed and staff report.
+- [UI](Seatwise.Api/wwwroot) is served by the API. [Tests](Seatwise.Tests) exercise business rules, HTTP behavior and PostgreSQL concurrency.

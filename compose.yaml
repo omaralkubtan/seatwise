@@ -1,12 +1,11 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: on-failure:5
     environment:
       POSTGRES_DB: seatwise
       POSTGRES_USER: seatwise
       POSTGRES_PASSWORD: local-demo
-    ports:
-      - "127.0.0.1:55433:5432"
     volumes:
       - seats:/var/lib/postgresql/data
     healthcheck:
@@ -16,10 +15,16 @@ services:
       retries: 20
   api:
     build: .
+    restart: on-failure:5
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
-      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo
+      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo;GSS Encryption Mode=Disable
     ports:
-      - "127.0.0.1:5080:8080"
+      - "127.0.0.1:${SEATWISE_PORT:-5080}:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -29,7 +34,19 @@ services:
       context: .
       target: tests
     environment:
-      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo
+      ConnectionStrings__Seatwise: Host=db;Database=seatwise;Username=seatwise;Password=local-demo;GSS Encryption Mode=Disable
+    depends_on:
+      db:
+        condition: service_healthy
+  benchmark:
+    profiles: [benchmark]
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: local-demo
+    volumes:
+      - ./bench:/bench:ro
+      - ./Seatwise.Api/Sql:/Seatwise.Api/Sql:ro
+    command: ["psql", "-X", "-h", "db", "-U", "seatwise", "-v", "ON_ERROR_STOP=1", "-f", "/bench/report.sql"]
     depends_on:
       db:
         condition: service_healthy

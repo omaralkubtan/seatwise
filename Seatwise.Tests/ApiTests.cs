@@ -9,7 +9,7 @@ using Npgsql;
 using Seatwise;
 
 [Trait("Category", "Integration")]
-public class ApiTests : IAsyncLifetime
+public partial class ApiTests : IAsyncLifetime
 {
     private readonly string schema = "test_" + Guid.NewGuid().ToString("N");
     private readonly NpgsqlConnection admin = new(Environment.GetEnvironmentVariable("ConnectionStrings__Seatwise")
@@ -26,18 +26,27 @@ public class ApiTests : IAsyncLifetime
         await admin.ExecuteAsync($"CREATE SCHEMA {schema}; SET search_path TO {schema}");
         factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             builder.UseSetting("ConnectionStrings:Seatwise", connection.ConnectionString));
-        alex = Client("alex");
-        jamie = Client("jamie");
-        staff = Client("staff");
+        alex = await Client("alex");
+        jamie = await Client("jamie");
+        staff = await Client("staff");
         Assert.True(await admin.ExecuteScalarAsync<bool>("SELECT count(*)>0 FROM sessions"));
     }
 
-    private HttpClient Client(string user)
+    private async Task<HttpClient> Client(string user)
     {
         var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Add("X-Demo-User", user);
+        var code = await factory.Services.GetRequiredService<Access>().Issue(user);
+        client.DefaultRequestHeaders.Add("X-Seatwise", "sign-in");
+        var login = await client.PostAsJsonAsync("/api/login", new { code });
+        login.EnsureSuccessStatusCode();
+        var profile = await login.Content.ReadFromJsonAsync<JsonElement>();
+        client.DefaultRequestHeaders.Remove("X-Seatwise");
+        client.DefaultRequestHeaders.Add("X-Seatwise", profile.GetProperty("contextId").GetString());
         return client;
     }
+
+    private Task Scenario(string scenario) => Operator.Run(["simulate", "alex", scenario],
+        factory.Services.GetRequiredService<NpgsqlDataSource>());
 
     public async Task DisposeAsync()
     {
@@ -66,16 +75,27 @@ public class ApiTests : IAsyncLifetime
             UPDATE sessions SET capacity=20 WHERE id=@session;
             INSERT INTO students SELECT i,'Student '||i,i||'@example.test' FROM generate_series(101,400) i
             """, new { session });
-        var service = factory.Services.GetRequiredService<BookingService>();
+        // Two independent application gates compete on the same PostgreSQL row.
+        var services = new[] { factory.Services.GetRequiredService<BookingService>(),
+            new BookingService(factory.Services.GetRequiredService<NpgsqlDataSource>()) };
         var attempts = Enumerable.Range(101, 300).Select(async student =>
         {
-            try { await service.Hold(session, student); return true; }
-            catch (RuleError e) when (e.Status == 409) { return false; }
+            var key = Guid.NewGuid();
+            try
+            {
+                await services[student % 2].Hold(session, student, key);
+                return (student, status: 201);
+            }
+            // A bounded gate can shed work on a saturated host. Distinguish that
+            // outcome from sold out, and verify neither wrote a booking.
+            catch (RuleError e) when (e.Status is 409 or 503) { return (student, status: e.Status); }
         });
         var outcomes = await Task.WhenAll(attempts);
-        Assert.Equal(20, outcomes.Count(success => success));
-        Assert.Equal(20, await admin.ExecuteScalarAsync<int>(
-            "SELECT count(DISTINCT student_id) FROM bookings WHERE session_id=@session", new { session }));
+        var winners = outcomes.Where(result => result.status == 201).Select(result => result.student).Order().ToArray();
+        Assert.Equal(20, winners.Length);
+        var stored = await admin.QueryAsync<int>(
+            "SELECT student_id FROM bookings WHERE session_id=@session ORDER BY student_id", new { session });
+        Assert.Equal(winners, stored.ToArray());
     }
 
     [Fact]
@@ -139,8 +159,9 @@ public class ApiTests : IAsyncLifetime
         var submit = $"/api/bookings/{id}/submit";
         var report = $"/api/staff/sessions/{session}/missing";
         var answer = new { answer = "Because..." };
-        var decline = new { attemptId = Guid.NewGuid(), scenario = "decline" };
-        var approve = new { attemptId = Guid.NewGuid(), scenario = "approve" };
+        await Scenario("decline");
+        var decline = new { attemptId = Guid.NewGuid() };
+        var approve = new { attemptId = Guid.NewGuid() };
         Assert.Contains("declined", await (await alex.PostAsJsonAsync(pay, decline)).Content.ReadAsStringAsync());
         for (int i = 0; i < 2; i++)
             Assert.Contains("approved", await (await alex.PostAsJsonAsync(pay, approve)).Content.ReadAsStringAsync());
@@ -167,7 +188,8 @@ public class ApiTests : IAsyncLifetime
         var session = await Session();
         var id = await Hold(alex, session);
         var url = $"/api/bookings/{id}";
-        var body = new { attemptId = Guid.NewGuid(), scenario };
+        await Scenario(scenario);
+        var body = new { attemptId = Guid.NewGuid() };
         Assert.Equal(HttpStatusCode.Accepted, (await alex.PostAsJsonAsync(url + "/pay", body)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await alex.PostAsync(url + "/cancel", null)).StatusCode);
         if (expire)

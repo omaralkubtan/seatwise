@@ -1,4 +1,4 @@
-SELECT b.student_id AS id, s.name, s.email
+SELECT b.student_id AS id, s.name
 FROM bookings b
 JOIN students s ON s.id = b.student_id
 WHERE b.session_id = @sessionId AND b.status = 'confirmed'

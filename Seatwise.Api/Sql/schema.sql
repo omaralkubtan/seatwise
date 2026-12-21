@@ -50,8 +50,42 @@ CREATE TABLE IF NOT EXISTS submissions (
     submitted_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Additive changes also apply to volumes from the initial demo.
+CREATE TABLE IF NOT EXISTS drafts (
+    booking_id uuid PRIMARY KEY REFERENCES bookings,
+    answer text NOT NULL CHECK (length(answer)<=4000),
+    revision int NOT NULL CHECK (revision>0)
+);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS hold_key uuid;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS request_key uuid;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS amount int CHECK (amount > 0);
+CREATE UNIQUE INDEX IF NOT EXISTS unique_hold_request
+    ON bookings(student_id,hold_key) WHERE hold_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS one_unsettled_payment
+    ON payments(booking_id) WHERE outcome IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS one_approval
+    ON payments(booking_id) WHERE outcome='approved';
+
+-- Only the local operator can issue a code or configure the next mock response.
+CREATE TABLE IF NOT EXISTS login_codes (
+    account text PRIMARY KEY,
+    digest bytea NOT NULL UNIQUE,
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS web_sessions (
+    account text PRIMARY KEY,
+    digest bytea NOT NULL UNIQUE,
+    context_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_scenarios (
+    student_id int PRIMARY KEY REFERENCES students,
+    scenario text NOT NULL CHECK (scenario IN ('approve','decline','late-approve','late-decline','offline','no-response'))
+);
+
 -- Read paths never have to wait for a cleanup job to reclaim an unpaid seat.
 CREATE OR REPLACE VIEW booking_state AS
-SELECT b.*, CASE WHEN status IN ('held','pending') AND expires_at <= statement_timestamp()
+SELECT id,session_id,student_id,status,expires_at,created_at,
+       CASE WHEN status IN ('held','pending') AND expires_at <= statement_timestamp()
                  THEN 'expired' ELSE status END AS state
 FROM bookings b;

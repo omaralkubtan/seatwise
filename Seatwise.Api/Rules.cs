@@ -21,18 +21,24 @@ public static class Rules
         if (status is not ("held" or "confirmed")) throw new RuleError("This booking is no longer active.");
     }
 
-    public static string ValidateAnswer(string status, DateTime now, DateTime start, DateTime end, string? answer)
+    public static void CheckWindow(string status, DateTime now, DateTime start, DateTime end)
     {
         if (status != "confirmed") throw new RuleError("A confirmed booking is required.");
         if (now < start || now >= end) throw new RuleError("The exam is not open.");
-        if (string.IsNullOrWhiteSpace(answer) || answer.Length > 4000)
+    }
+
+    public static string ValidateAnswer(string status, DateTime now, DateTime start, DateTime end, string? answer)
+    {
+        CheckWindow(status, now, start, end);
+        if (string.IsNullOrWhiteSpace(answer) || answer.Length > 4000 || answer.Contains('\0'))
             throw new RuleError("Enter an answer of up to 4,000 characters.", 400);
         return answer.Trim();
     }
 }
 
-public record PaymentRequest(Guid AttemptId, string? Scenario);
+public record PaymentRequest(Guid AttemptId);
 public record SubmissionRequest(string? Answer);
+public record DraftRequest(string? Answer, int Revision);
 
 public record SimulatedPayment(bool Approve, int DelaySeconds)
 {

@@ -28,7 +28,7 @@ export function sessionCard(s, booking) {
     <div class="availability ${full ? 'full' : low ? 'low' : ''}">
       <div class="row"><span><i></i>${full ? 'No seats left' : low ? 'Few seats left' : 'Available'}</span>
       <span><strong>${s.available}</strong> / ${s.capacity} seats left</span></div>
-      <div class="meter"><div style="width:${100 * s.available / s.capacity}%"></div></div>
+      <progress class="meter" aria-label="Available seats" value="${s.available}" max="${s.capacity}"></progress>
     </div>
     <div class="bottom"><strong>$${s.fee}</strong>${action}</div></article>`;
 }
@@ -50,7 +50,7 @@ export function bookingCard(b, now) {
   else if (b.receipt) {
     note = 'Your answers have been received.';
     actions = button('receipt', 'View receipt');
-  } else if (b.question) {
+  } else if (b.canSubmit) {
     note = 'Exam open now. Submit once before it ends.';
     actions = button('answer', 'Take exam ' + icon('arrow'));
   } else if (confirmed) note = upcoming ? 'Your seat is confirmed.' : 'Exam closed. No submission.';
@@ -80,8 +80,8 @@ export function reportOptions(sessions, selected) {
 
 export function reportRows(rows) {
   if (!rows.length) return '<div class="empty">No confirmed students are awaiting submission.</div>';
-  return `<div class="table"><table><thead><tr><th>Student ID</th><th>Name</th><th>Email</th></tr></thead>
-    <tbody>${rows.map(s => `<tr><td>#${s.id}</td><td>${escape(s.name)}</td><td>${escape(s.email)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table"><table><thead><tr><th>Student ID</th><th>Name</th></tr></thead>
+    <tbody>${rows.map(s => `<tr><td>#${s.id}</td><td>${escape(s.name)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 export function pager(page, next, total = 0) {

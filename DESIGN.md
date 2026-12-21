@@ -25,4 +25,6 @@ Operators cannot upload executable scripts, SQL or arbitrary HTML, weaken access
 4. They enable a deposit for parties of four, choose a 24-hour cancellation cutoff and add a high-chair checkbox. Customers see party size, suitable times and the deposit before confirmation.
 5. The owner tests a party of four with A already occupied and checks that A+B is unavailable. They confirm a sample booking, inspect the staff calendar and publish.
 
+The configuration editor would require a verified operator role scoped to one business. Each revision would record its author and require server-side validation. Customers could never select a payment outcome, edit availability policies or choose a staff role. Preview would run against synthetic data with no live credentials.
+
 Each booking retains the policy revision and quoted price accepted at checkout. Publishing cannot shorten an existing hold or silently move a confirmed guest. The operator can review an audit log and roll back future availability to a previous revision.

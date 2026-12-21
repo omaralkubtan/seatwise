@@ -3,13 +3,18 @@ import { $, escape, details, sessionCard, bookingCard, filters, reportOptions, r
 
 const dialog = $('dialog');
 const profiles = { alex: 'Alex Morgan', jamie: 'Jamie Lee', staff: 'Robin Davis' };
-let user = sessionStorage.getItem('profile') || 'alex';
+let user, contextId;
+const changes = new BroadcastChannel('seatwise-session');
+changes.onmessage = () => location.reload();
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 let view, bookings = [], subject = '', day = '', page = 1, sessionId, next, cursors = [0];
 let version = 0, offset = 0, messageTimer, refreshTimer;
 const now = () => Date.now() + offset;
 
-async function api(path, body) {
-  const headers = { 'X-Demo-User': user };
+async function api(path, body, requestKey) {
+  const headers = {};
+  if (body) headers['X-Seatwise'] = contextId || 'sign-in';
+  if (requestKey) headers['Idempotency-Key'] = requestKey;
   const options = { headers, signal: AbortSignal.timeout(12000) };
   if (body) {
     headers['Content-Type'] = 'application/json';
@@ -23,7 +28,16 @@ async function api(path, body) {
   if (clock) offset = Number(clock) - Date.now();
   if (response.status === 204) return;
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.detail || 'Request failed. Please try again.');
+  if (response.status === 401 && path !== 'login') {
+    if (path === 'me') return null;
+    clearSession();
+    notify('Session expired. Sign in again to continue.');
+    throw new Error('Sign in again to continue.');
+  }
+  if (!response.ok) {
+    const message = data?.detail || (response.status === 403 ? 'Access denied. Refresh your session.' : 'Request failed. Please try again.');
+    throw Object.assign(new Error(message), { status: response.status });
+  }
   return data;
 }
 
@@ -34,9 +48,40 @@ function notify(text) {
   messageTimer = setTimeout(() => $('#toast').hidden = true, 5500);
 }
 
+function clearSession() {
+  user = contextId = sessionId = null;
+  bookings = [];
+  dialog.close();
+  dialog.replaceChildren();
+  history.replaceState(null, '', '#sessions');
+  route();
+}
+
+function signIn() {
+  modal('Sign in', `<p>Enter the one-time code issued by the local operator. Codes expire in ten minutes.</p>
+    <label>Access code<input type="password" id="code" maxlength="32" required autocomplete="one-time-code" autofocus></label>
+    <details><summary>Running the demo locally?</summary><p>In the project terminal run</p>
+      <code>docker compose exec api dotnet Seatwise.Api.dll issue alex</code>
+      <p>Use alex or jamie for students, or staff for reports.</p></details>`, 'Sign in', async () => {
+    const input = $('#code');
+    const code = input.value.trim();
+    input.value = '';
+    const session = await api('login', { code });
+    changes.postMessage('changed');
+    start(session);
+  });
+}
+
+function start(session) {
+  user = session?.account;
+  contextId = session?.contextId;
+  if (!user && location.hash === '#bookings') history.replaceState(null, '', '#sessions');
+  route();
+}
+
 function route() {
   const staff = user === 'staff';
-  view = staff ? 'staff' : location.hash === '#bookings' ? 'bookings' : 'sessions';
+  view = staff ? 'staff' : user && location.hash === '#bookings' ? 'bookings' : 'sessions';
   page = 1;
   cursors = [0];
   const titles = {
@@ -47,13 +92,16 @@ function route() {
   $('h1').textContent = titles[view][0];
   $('#intro').textContent = titles[view][1];
   document.title = 'Seatwise · ' + titles[view][0];
-  $('#user').value = user;
-  $('#identity').innerHTML = profiles[user] + '<small>' + (staff ? 'Staff' : 'Student') + ' · Demo</small>';
-  $('#avatar').textContent = profiles[user].split(' ').map(v => v[0]).join('');
+  $('.profile').innerHTML = user
+    ? `<span id="avatar">${profiles[user].split(' ').map(v => v[0]).join('')}</span>
+       <span id="identity">${profiles[user]}<small>${staff ? 'Staff' : 'Student'}</small></span>
+       <button class="muted" data-action="logout">Sign out</button>`
+    : '<button data-action="login">Sign in</button>';
   $('nav').innerHTML = (staff ? [['staff', 'report', 'Staff report']] :
-    [['sessions', 'calendar', 'Exam sessions'], ['bookings', 'ticket', 'My bookings']])
+    [['sessions', 'calendar', 'Exam sessions'], ...(user ? [['bookings', 'ticket', 'My bookings']] : [])])
     .map(([id, glyph, title]) => `<a href="#${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(glyph, 18)}${title}</a>`).join('');
   dialog.close();
+  dialog.replaceChildren();
   load();
 }
 
@@ -96,7 +144,7 @@ async function load(quiet = false) {
     const query = new URLSearchParams({ page });
     if (subject) query.set('subject', subject);
     if (day) query.set('date', day);
-    const [history, catalog] = await Promise.all([api('bookings'), view === 'sessions' && api('sessions?' + query)]);
+    const [history, catalog] = await Promise.all([user ? api('bookings') : [], view === 'sessions' && api('sessions?' + query)]);
     if (current !== version) return;
     bookings = history;
     const pending = bookings.some(b => b.status === 'pending');
@@ -115,10 +163,11 @@ async function load(quiet = false) {
         : '<div class="empty">You have no bookings yet.</div>';
       countdown();
     }
-    refreshTimer = setTimeout(() => load(true), pending ? 2000 : 30000);
+    refreshTimer = setTimeout(() => load(true), pending ? 2000 + Math.random() * 400 : 30000 + Math.random() * 2000);
   } catch (error) {
     if (current !== version) return;
     $('#content').innerHTML = `<div class="empty">${escape(error.message)} <button data-action="refresh">Retry</button></div>`;
+    if (error.status !== 403) refreshTimer = setTimeout(() => load(), 10000 + Math.random() * 2000);
   }
 }
 
@@ -144,11 +193,8 @@ function pay(b) {
   const key = crypto.randomUUID();
   modal('Complete payment', `${details(b)}
     <p>Seat held for <strong data-until="${b.expiresAt}"></strong>. No real money is charged.</p>
-    <label>Simulated payment result<select id="scenario">
-      <option value="approve">Approve</option><option value="decline">Decline</option>
-      <option value="late-approve">Timeout, then approve</option>
-      <option value="late-decline">Timeout, then decline</option></select></label>`, 'Pay $' + b.fee, async () => {
-    const result = await api('bookings/' + b.id + '/pay', { attemptId: key, scenario: $('#scenario').value });
+    <p>The simulated provider will return the payment result. You can check its status under My bookings.</p>`, 'Pay $' + b.fee, async () => {
+    const result = await api('bookings/' + b.id + '/pay', { attemptId: key });
     dialog.close();
     notify({ approved: 'Payment approved. Your booking is confirmed.', declined: 'Payment declined. Retry before your hold expires.',
       pending: 'Payment timed out. We will check the result automatically.', voided: 'Hold expired. No charge was made.' }[result.outcome]);
@@ -156,6 +202,65 @@ function pay(b) {
     else load();
   });
   countdown();
+}
+
+async function takeExam(booking) {
+  const url = 'bookings/' + booking.id;
+  const exam = await api(url + '/question');
+  const key = crypto.randomUUID();
+  let timer, saving = false, submitting = false, dirty = false;
+  modal(escape(booking.subject), `<p>${escape(exam.question)}</p>
+    <label>Your answer<textarea required maxlength="4000" rows="6" autocomplete="off"></textarea></label>
+    <span id="save" role="status"></span>
+    <p>Final submission. You cannot edit your answer afterwards.</p>`, 'Submit answer', async () => {
+    submitting = true;
+    clearTimeout(timer);
+    try {
+      const result = await api(url + '/submit', { answer: field.value }, key);
+      dialog.close();
+      receipt(result.receipt);
+      load();
+    } finally {
+      submitting = false;
+      if (dirty && field.isConnected) schedule();
+    }
+  });
+  const field = $('textarea');
+  const status = $('#save');
+  field.value = exam.draft || '';
+  status.textContent = exam.revision ? 'Saved draft restored.' : 'Drafts save here while the exam is open.';
+  async function save() {
+    if (!field.isConnected || submitting || saving) return;
+    saving = true;
+    const answer = field.value;
+    status.textContent = 'Saving draft…';
+    try {
+      const saved = await api(url + '/draft', { answer, revision: exam.revision });
+      exam.revision = saved.revision;
+      dirty = field.value !== answer;
+      status.textContent = 'Draft saved. Not submitted yet.';
+    } catch (error) {
+      status.textContent = 'Draft not saved. ' + error.message;
+    } finally {
+      saving = false;
+      if (field.value !== answer) schedule();
+    }
+  }
+  function schedule() {
+    dirty = true;
+    clearTimeout(timer);
+    status.textContent = 'Unsaved changes';
+    timer = setTimeout(save, 1800);
+  }
+  field.addEventListener('input', schedule);
+  const warn = event => {
+    if (dirty) { event.preventDefault(); event.returnValue = true; }
+  };
+  window.addEventListener('beforeunload', warn);
+  dialog.addEventListener('close', () => {
+    clearTimeout(timer);
+    window.removeEventListener('beforeunload', warn);
+  }, { once: true });
 }
 
 function receipt(code) {
@@ -166,8 +271,15 @@ function receipt(code) {
 async function action(name, id) {
   const b = bookings.find(item => item.id === id);
   switch (name) {
+    case 'login': signIn(); break;
+    case 'logout':
+      await api('logout', {});
+      changes.postMessage('changed');
+      clearSession();
+      break;
     case 'hold': {
-      const result = await api('sessions/' + id + '/hold', {});
+      if (!user) { signIn(); break; }
+      const result = await api('sessions/' + id + '/hold', {}, crypto.randomUUID());
       const history = await api('bookings');
       const held = history.find(item => item.id === result.id);
       if (held?.status === 'held') pay(held);
@@ -184,15 +296,7 @@ async function action(name, id) {
           load();
         });
       break;
-    case 'answer':
-      modal(escape(b.subject), `<p>${escape(b.question)}</p><label>Your answer<textarea required maxlength="4000" rows="6"></textarea></label>
-        <p>Final submission. You cannot edit your answer afterwards.</p>`, 'Submit answer', async () => {
-        const result = await api('bookings/' + id + '/submit', { answer: $('textarea').value });
-        dialog.close();
-        receipt(result.receipt);
-        load();
-      });
-      break;
+    case 'answer': await takeExam(b); break;
     case 'receipt': receipt(b.receipt); break;
     case 'close': dialog.close(); break;
     case 'clear': subject = day = ''; page = 1; load(); break;
@@ -217,13 +321,6 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('change', event => {
   const { id, value } = event.target;
-  if (id === 'user') {
-    user = value;
-    sessionStorage.setItem('profile', user);
-    history.replaceState(null, '', user === 'staff' ? '#staff' : '#sessions');
-    route();
-    return;
-  }
   if (id === 'subject') subject = value;
   else if (id === 'date') day = value;
   else if (id === 'session') sessionId = Number(value);
@@ -237,4 +334,8 @@ document.addEventListener('click', event => {
 });
 window.addEventListener('hashchange', route);
 setInterval(countdown, 1000);
-route();
+dialog.addEventListener('close', () => { if (!dialog.open) dialog.replaceChildren(); });
+api('me').then(start).catch(error => {
+  notify(error.message);
+  start(null);
+});

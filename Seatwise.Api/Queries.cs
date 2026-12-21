@@ -27,7 +27,7 @@ public static class Queries
     public static async Task<object> Sessions(NpgsqlDataSource db, string? subject, DateOnly? date, int page = 1)
     {
         const int size = 6;
-        if (page is < 1 or > 100000 || subject?.Length > 100)
+        if (page is < 1 or > 100000 || subject?.Length > 100 || subject?.Contains('\0') == true)
             throw new RuleError("Check the subject and page number.", 400);
         var day = date?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         var args = new { subject, day, size, skip = (page - 1) * size };
@@ -58,14 +58,27 @@ public static class Queries
         return await connection.QueryAsync("""
             SELECT b.id,b.session_id AS "sessionId",b.state AS status,b.expires_at AS "expiresAt",
                    s.subject,s.starts_at AS "startsAt",s.ends_at AS "endsAt",s.fee,
-                   CASE WHEN b.state='confirmed' AND statement_timestamp()>=s.starts_at
-                             AND statement_timestamp()<s.ends_at THEN s.question END AS question,
+                   CASE WHEN b.state='confirmed' AND a.booking_id IS NULL AND statement_timestamp()>=s.starts_at
+                             AND statement_timestamp()<s.ends_at THEN true ELSE false END AS "canSubmit",
                    a.receipt,a.submitted_at AS "submittedAt",
                    (SELECT p.outcome FROM payments p WHERE p.booking_id=b.id ORDER BY due_at DESC LIMIT 1) AS payment
             FROM booking_state b JOIN sessions s ON s.id=b.session_id
             LEFT JOIN submissions a ON a.booking_id=b.id
             WHERE b.student_id=@studentId ORDER BY b.created_at DESC
             """, new { studentId });
+    }
+
+    public static async Task<object> Question(NpgsqlDataSource db, Guid id, int studentId)
+    {
+        await using var connection = await db.OpenConnectionAsync();
+        return await connection.QuerySingleOrDefaultAsync("""
+            SELECT s.question, d.answer AS draft, coalesce(d.revision,0) AS revision
+            FROM bookings b JOIN sessions s ON s.id=b.session_id
+            LEFT JOIN drafts d ON d.booking_id=b.id
+            WHERE b.id=@id AND b.student_id=@studentId AND b.status='confirmed'
+              AND statement_timestamp()>=s.starts_at AND statement_timestamp()<s.ends_at
+              AND NOT EXISTS (SELECT 1 FROM submissions WHERE booking_id=b.id)
+            """, new { id, studentId }) ?? throw new RuleError("This exam is unavailable or already submitted.", 404);
     }
 
     public static async Task<IEnumerable<dynamic>> SessionOptions(NpgsqlDataSource db)
