@@ -93,9 +93,13 @@ All browser calls are same-origin. For login send JSON with the issued code and 
 | GET /api/staff/sessions/{sessionId}/missing | Optional `after=0&size=10`, maximum 100. Pass `next` as `after` |
 | GET /health/live · GET /health/ready | Process response · Database read check |
 
-Reuse the same `attemptId` when the payment response is uncertain. Use a fresh one for a new attempt after a decline. Hold and submission also accept an optional `Idempotency-Key` UUID header. A retry with that key returns the original booking ID or receipt. A different answer cannot replace the original. If the outcome is uncertain, check history before starting a new operation.
+Reuse the same `attemptId` when a payment response is uncertain. Each student can use a given ID for one booking only. A replay returns the current outcome. Use a fresh ID after a decline. If the outcome is uncertain, check history before starting a new operation.
+
+Hold, draft and submission accept an optional `Idempotency-Key` UUID header. A matching hold or submission replay returns the original booking ID or receipt. For an open exam, replaying the latest draft save with the same key, text and input revision returns the saved revision. Reusing the latest key with different input or sending an outdated revision returns 409. The UI retries an interrupted draft save once. It never automatically retries a payment or final submission.
 
 Expected responses include 400 for invalid input, 401 for a missing or expired session, 403 for a wrong role or request context, 404 for an unknown or unowned resource, 409 for conflicting state, 429 for saturation and 503 for temporary unavailability. Respect Retry-After.
+
+API problem responses include a stable `code` and a request `traceId`. For example, `session_full` and `draft_conflict` both return 409. A `provider_offline` response means the simulator recorded no charge. A `database_busy` response can leave the outcome uncertain. See [recovery tests](Seatwise.Tests/RecoveryTests.cs) for examples.
 
 ## Code map
 

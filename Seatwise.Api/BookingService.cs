@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace Seatwise;
 
-public sealed class BookingService(NpgsqlDataSource db)
+public sealed class BookingService(NpgsqlDataSource db, ILogger<BookingService>? log = null)
 {
     // Keep requests for the same hot session from tying up a pool of connections
     // waiting on one row. Fixed stripes bound memory, the database still decides.
@@ -55,7 +55,7 @@ public sealed class BookingService(NpgsqlDataSource db)
                     SELECT id, session_id FROM bookings WHERE student_id=@studentId AND hold_key=@requestKey
                     """, new { studentId, requestKey });
                 if (previous.Id != Guid.Empty)
-                    return previous.Session == sessionId ? previous.Id : throw new RuleError("Request key already used.");
+                    return previous.Session == sessionId ? previous.Id : throw RuleError.KeyConflict();
             }
             // Release stale rows before checking the partial unique index.
             var args = new { sessionId, studentId, now };
@@ -120,7 +120,7 @@ public sealed class BookingService(NpgsqlDataSource db)
         return (exam, now);
     }
 
-    public async Task<int> SaveDraft(Guid id, int studentId, DraftRequest draft)
+    public async Task<int> SaveDraft(Guid id, int studentId, DraftRequest draft, Guid? requestKey = null)
     {
         if (draft.Answer is null || draft.Answer.Length > 4000 || draft.Answer.Contains('\0') || draft.Revision < 0)
             throw new RuleError("Invalid draft.", 400);
@@ -128,17 +128,23 @@ public sealed class BookingService(NpgsqlDataSource db)
         await using var tx = await connection.BeginTransactionAsync();
         var (exam, now) = await LockExam(connection, id, studentId);
         Rules.CheckWindow(exam.Status, now, exam.StartsAt, exam.EndsAt);
-        var current = await connection.QuerySingleAsync<(int Revision, bool Submitted)>("""
-            SELECT coalesce((SELECT revision FROM drafts WHERE booking_id=@id),0),
-                EXISTS(SELECT 1 FROM submissions WHERE booking_id=@id)
-            """, new { id });
-        if (current.Submitted) throw new RuleError("This exam has already been submitted.");
-        if (current.Revision != draft.Revision) throw new RuleError("Draft changed elsewhere. Reopen the exam to review.");
-        var revision = await connection.ExecuteScalarAsync<int>("""
-            INSERT INTO drafts(booking_id,answer,revision) VALUES (@id,@answer,1)
-            ON CONFLICT (booking_id) DO UPDATE SET answer=excluded.answer, revision=drafts.revision+1
-            RETURNING revision
+        var current = await connection.QuerySingleAsync<(int Revision, bool Submitted, Guid? Key, bool Same)>("""
+            SELECT coalesce(d.revision,0), a.booking_id IS NOT NULL, d.request_key, coalesce(d.answer=@answer,false)
+            FROM bookings b LEFT JOIN drafts d ON d.booking_id=b.id
+            LEFT JOIN submissions a ON a.booking_id=b.id WHERE b.id=@id
             """, new { id, draft.Answer });
+        if (current.Submitted) throw new RuleError("This exam has already been submitted.");
+        if (requestKey != null && current.Key == requestKey)
+            return current.Same && current.Revision - 1 == draft.Revision
+                ? current.Revision : throw RuleError.KeyConflict();
+        if (current.Revision != draft.Revision)
+            throw new RuleError("Draft changed elsewhere. Reopen the exam to review.", code: "draft_conflict");
+        var revision = await connection.ExecuteScalarAsync<int>("""
+            INSERT INTO drafts(booking_id,answer,revision,request_key) VALUES (@id,@answer,1,@requestKey)
+            ON CONFLICT (booking_id) DO UPDATE SET answer=excluded.answer, revision=drafts.revision+1,
+                request_key=excluded.request_key
+            RETURNING revision
+            """, new { id, draft.Answer, requestKey });
         await tx.CommitAsync();
         return revision;
     }
@@ -155,7 +161,7 @@ public sealed class BookingService(NpgsqlDataSource db)
                 SELECT receipt, answer=@answer FROM submissions WHERE booking_id=@id AND request_key=@requestKey
                 """, new { id, requestKey, answer = answer?.Trim() });
             if (prior.Receipt != Guid.Empty)
-                return prior.Same ? prior.Receipt : throw new RuleError("This request key belongs to a different answer.");
+                return prior.Same ? prior.Receipt : throw RuleError.KeyConflict();
         }
         var text = Rules.ValidateAnswer(exam.Status, now, exam.StartsAt, exam.EndsAt, answer);
         var receipt = await connection.QuerySingleOrDefaultAsync<Guid?>("""
@@ -174,10 +180,12 @@ public sealed class BookingService(NpgsqlDataSource db)
         {
             var key = request.AttemptId;
             if (key == Guid.Empty) throw new RuleError("An attempt ID is required.", 400);
-            var previous = await connection.QuerySingleOrDefaultAsync<string>("""
-                SELECT coalesce(outcome,'pending') FROM payments WHERE id=@key AND booking_id=@id
-                """, new { id, key });
-            if (previous != null) return previous;
+            var previous = await connection.QuerySingleOrDefaultAsync<(Guid BookingId, string Outcome)>("""
+                SELECT booking_id,coalesce(outcome,'pending') FROM payments
+                WHERE student_id=@studentId AND attempt_key=@key
+                """, new { studentId, key });
+            if (previous.BookingId != Guid.Empty)
+                return previous.BookingId == id ? previous.Outcome : throw RuleError.KeyConflict();
             if (booking.Status != "held") throw new RuleError("Only a held seat can be paid for.");
 
             if (await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM payments WHERE booking_id=@id", new { id }) >= 5)
@@ -192,14 +200,15 @@ public sealed class BookingService(NpgsqlDataSource db)
             now = await connection.ExecuteScalarAsync<DateTime>("SELECT clock_timestamp()");
             if (now >= booking.ExpiresAt) throw new RuleError("This hold has expired.");
             var due = silent ? booking.ExpiresAt : now.AddSeconds(simulation.DelaySeconds);
-            var inserted = await connection.ExecuteAsync("""
-                INSERT INTO payments(id,booking_id,will_approve,due_at,amount)
-                VALUES (@key,@id,@approve,@due,@fee) ON CONFLICT DO NOTHING
-                """, new { key, id, simulation.Approve, due, session.Fee });
-            if (inserted == 0) throw new RuleError("This payment ID is already in use.");
+            var paymentId = await connection.QuerySingleOrDefaultAsync<Guid?>("""
+                INSERT INTO payments(id,booking_id,will_approve,due_at,amount,student_id,attempt_key)
+                VALUES (gen_random_uuid(),@id,@approve,@due,@fee,@studentId,@key)
+                ON CONFLICT (student_id,attempt_key) DO NOTHING RETURNING id
+                """, new { key, id, simulation.Approve, due, session.Fee, studentId })
+                ?? throw RuleError.KeyConflict();
             await connection.ExecuteAsync("UPDATE bookings SET status='pending' WHERE id=@id", new { id });
             if (due > now) return "pending";
-            return await Settle(connection, key);
+            return await Settle(connection, paymentId);
         });
 
     // The booking row is locked before checking the deadline. The worker never
@@ -216,7 +225,7 @@ public sealed class BookingService(NpgsqlDataSource db)
             ? SimulatedPayment.Outcome(payment.Approve, now, payment.Expires) : "voided";
         var status = outcome switch { "approved" => "confirmed", "declined" => "held", _ => "expired" };
         await connection.ExecuteAsync("""
-            UPDATE payments SET outcome=@outcome WHERE id=@key;
+            UPDATE payments SET outcome=@outcome,retry_at=NULL WHERE id=@key;
             UPDATE bookings SET status=@status WHERE id=@bookingId AND status='pending';
             """, new { key, outcome, status, payment.BookingId });
         return outcome;
@@ -230,11 +239,28 @@ public sealed class BookingService(NpgsqlDataSource db)
             await using var tx = await connection.BeginTransactionAsync(cancellation);
             var key = await connection.QuerySingleOrDefaultAsync<Guid?>("""
                 SELECT p.id FROM payments p JOIN bookings b ON b.id=p.booking_id
-                WHERE outcome IS NULL AND due_at <= now()
-                ORDER BY due_at, p.id LIMIT 1 FOR UPDATE OF b,p SKIP LOCKED
+                WHERE outcome IS NULL AND greatest(due_at,retry_at) <= now()
+                ORDER BY greatest(due_at,retry_at), p.id LIMIT 1 FOR UPDATE OF b,p SKIP LOCKED
                 """);
             if (key == null) return;
-            await Settle(connection, key.Value);
+            // Keep the claim while rolling back both writes on a row-specific failure.
+            await tx.SaveAsync("claimed", cancellation);
+            try
+            {
+                await Settle(connection, key.Value);
+            }
+            catch (PostgresException error) when (error.SqlState[..2] is "22" or "23")
+            {
+                await tx.RollbackAsync("claimed", cancellation);
+                var failures = await connection.ExecuteScalarAsync<int>("""
+                    UPDATE payments SET failures=failures+1,
+                        retry_at=clock_timestamp() + interval '1 second' *
+                            (least(60, power(2, least(6, failures+1))) * (0.8 + random()*0.2))
+                    WHERE id=@key AND outcome IS NULL RETURNING failures
+                    """, new { key });
+                log?.LogError("Deferred settlement {PaymentId} after {Count} failures (SQLSTATE {State})",
+                    key, failures, error.SqlState);
+            }
             await tx.CommitAsync(cancellation);
         }
     }

@@ -34,14 +34,13 @@ CREATE INDEX IF NOT EXISTS unpaid_deadlines
     ON bookings (session_id, expires_at) WHERE status IN ('held','pending');
 
 CREATE TABLE IF NOT EXISTS payments (
-    id uuid PRIMARY KEY, -- client-generated idempotency key
+    id uuid PRIMARY KEY, -- internal settlement ID
     booking_id uuid NOT NULL REFERENCES bookings,
     will_approve boolean NOT NULL,
     due_at timestamptz NOT NULL,
     outcome text CHECK (outcome IN ('approved','declined','voided'))
 );
 CREATE INDEX IF NOT EXISTS payments_by_booking ON payments (booking_id, due_at DESC);
-CREATE INDEX IF NOT EXISTS pending_payments ON payments (due_at) WHERE outcome IS NULL;
 
 CREATE TABLE IF NOT EXISTS submissions (
     booking_id uuid PRIMARY KEY REFERENCES bookings,
@@ -58,7 +57,27 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS hold_key uuid;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS request_key uuid;
+ALTER TABLE drafts ADD COLUMN IF NOT EXISTS request_key uuid;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS amount int CHECK (amount > 0);
+-- Older builds used the client attempt ID as the primary key. Preserve its
+-- replay semantics while allowing independent clients to use the same UUID.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema=current_schema()
+                   AND table_name='payments' AND column_name='attempt_key') THEN
+        ALTER TABLE payments ADD COLUMN attempt_key uuid;
+        ALTER TABLE payments ADD COLUMN student_id int REFERENCES students;
+        UPDATE payments p SET attempt_key=p.id, student_id=b.student_id
+        FROM bookings b WHERE p.booking_id=b.id;
+        ALTER TABLE payments ALTER COLUMN attempt_key SET NOT NULL;
+        ALTER TABLE payments ALTER COLUMN student_id SET NOT NULL;
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS student_payment_attempt ON payments(student_id,attempt_key);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS failures int NOT NULL DEFAULT 0;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+-- PostgreSQL ignores a NULL retry_at in greatest(). Deferred rows move behind ready work.
+CREATE INDEX IF NOT EXISTS payments_ready ON payments ((greatest(due_at,retry_at)),id) WHERE outcome IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS unique_hold_request
     ON bookings(student_id,hold_key) WHERE hold_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS one_unsettled_payment

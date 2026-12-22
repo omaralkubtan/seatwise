@@ -23,7 +23,7 @@ async function api(path, body, requestKey) {
   }
   let response;
   try { response = await fetch('/api/' + path, options); }
-  catch { throw new Error('Connection interrupted. Check My bookings before retrying.'); }
+  catch { throw Object.assign(new Error('Connection interrupted. Check My bookings before retrying.'), { code: 'disconnected' }); }
   const clock = response.headers.get('X-Server-Time');
   if (clock) offset = Number(clock) - Date.now();
   if (response.status === 204) return;
@@ -36,8 +36,10 @@ async function api(path, body, requestKey) {
   }
   if (!response.ok) {
     const message = data?.detail || (response.status === 403 ? 'Access denied. Refresh your session.' : 'Request failed. Please try again.');
-    throw Object.assign(new Error(message), { status: response.status });
+    const retryAfter = Number(response.headers.get('Retry-After')) || 0;
+    throw Object.assign(new Error(message), { status: response.status, code: data?.code, retryAfter });
   }
+  if (!data) throw Object.assign(new Error('Incomplete response. Check My bookings.'), { code: 'disconnected' });
   return data;
 }
 
@@ -167,7 +169,7 @@ async function load(quiet = false) {
   } catch (error) {
     if (current !== version) return;
     $('#content').innerHTML = `<div class="empty">${escape(error.message)} <button data-action="refresh">Retry</button></div>`;
-    if (error.status !== 403) refreshTimer = setTimeout(() => load(), 10000 + Math.random() * 2000);
+    if (error.status !== 403) refreshTimer = setTimeout(() => load(), Math.max(10, error.retryAfter || 0) * 1000 + Math.random() * 2000);
   }
 }
 
@@ -229,18 +231,32 @@ async function takeExam(booking) {
   const status = $('#save');
   field.value = exam.draft || '';
   status.textContent = exam.revision ? 'Saved draft restored.' : 'Drafts save here while the exam is open.';
+  async function sendDraft(answer) {
+    const key = crypto.randomUUID();
+    const body = { answer, revision: exam.revision };
+    try {
+      return await api(url + '/draft', body, key);
+    } catch (error) {
+      // If the response was lost, retry the same revision and key just once.
+      if (!['disconnected', 'database_busy', 'service_busy', 'rate_limited'].includes(error.code)) throw error;
+      status.textContent = 'Save interrupted. Retrying…';
+      await new Promise(resolve => setTimeout(resolve, (error.retryAfter || 2) * 1000 + Math.random() * 500));
+      if (!field.isConnected || submitting) throw error;
+      return api(url + '/draft', body, key);
+    }
+  }
   async function save() {
     if (!field.isConnected || submitting || saving) return;
     saving = true;
     const answer = field.value;
     status.textContent = 'Saving draft…';
     try {
-      const saved = await api(url + '/draft', { answer, revision: exam.revision });
+      const saved = await sendDraft(answer);
       exam.revision = saved.revision;
       dirty = field.value !== answer;
       status.textContent = 'Draft saved. Not submitted yet.';
     } catch (error) {
-      status.textContent = 'Draft not saved. ' + error.message;
+      status.textContent = 'Save not confirmed. ' + error.message;
     } finally {
       saving = false;
       if (field.value !== answer) schedule();

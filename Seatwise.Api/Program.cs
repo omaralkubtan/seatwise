@@ -73,13 +73,14 @@ builder.Services.AddRateLimiter(options =>
 
 builder.Services.AddSingleton<BookingService>();
 builder.Services.AddHostedService<PaymentWorker>();
-builder.Services.AddProblemDetails();
+builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = ApiErrors.Describe);
 var app = builder.Build();
 await Queries.Initialize(app.Services.GetRequiredService<NpgsqlDataSource>());
 
 app.UseExceptionHandler(error => error.Run(context =>
     Results.Problem(statusCode: 500, detail: "Request failed. Check your booking before retrying.").ExecuteAsync(context)));
 app.Use(Security.Headers);
+app.UseStatusCodePages();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseRouting();
@@ -95,14 +96,14 @@ app.Use(async (context, next) =>
     catch (RuleError error)
     {
         if (error.Status == 503) context.Response.Headers.RetryAfter = "3";
-        await Results.Problem(detail: error.Message, statusCode: error.Status).ExecuteAsync(context);
+        await ApiErrors.Problem(error.Status, error.Message, error.Code).ExecuteAsync(context);
     }
     catch (NpgsqlException error) when (error.IsTransient || error.SqlState == PostgresErrorCodes.LockNotAvailable ||
                                         error.InnerException is TimeoutException)
     {
         app.Logger.LogWarning("Database temporarily unavailable ({Code})", error.SqlState);
         context.Response.Headers.RetryAfter = "3";
-        await Results.Problem(statusCode: 503, detail: "Service busy. Check your booking before retrying.").ExecuteAsync(context);
+        await ApiErrors.Problem(503, "Service busy. Check your booking before retrying.", "database_busy").ExecuteAsync(context);
     }
 });
 
@@ -134,7 +135,7 @@ api.MapGet("/bookings", (HttpRequest req, NpgsqlDataSource db) => Queries.Histor
 api.MapGet("/bookings/{id:guid}/question", (Guid id, HttpRequest req, NpgsqlDataSource db) =>
     Queries.Question(db, id, Student(req)));
 api.MapPost("/bookings/{id:guid}/draft", async (Guid id, DraftRequest body, HttpRequest req, BookingService service) =>
-    Results.Ok(new { revision = await service.SaveDraft(id, Student(req), body) }));
+    Results.Ok(new { revision = await service.SaveDraft(id, Student(req), body, Security.RequestKey(req)) }));
 api.MapPost("/sessions/{sessionId:int}/hold", async (int sessionId, HttpRequest req, BookingService service) =>
 {
     var id = await service.Hold(sessionId, Student(req), Security.RequestKey(req));
@@ -151,7 +152,7 @@ api.MapPost("/bookings/{id:guid}/pay", async (Guid id, PaymentRequest body, Http
     if (outcome == "offline")
     {
         req.HttpContext.Response.Headers.RetryAfter = "3";
-        return Results.Problem(statusCode: 503, detail: "Payment provider unavailable. No charge. Retry before expiry.");
+        return ApiErrors.Problem(503, "Payment provider unavailable. No charge. Retry before expiry.", "provider_offline");
     }
     return Results.Json(new { outcome }, statusCode: outcome == "pending" ? 202 : 200);
 });

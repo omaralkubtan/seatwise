@@ -1,16 +1,20 @@
 namespace Seatwise;
 
-public sealed class RuleError(string message, int status = 409) : Exception(message)
+public sealed class RuleError(string message, int status = 409, string? code = null) : Exception(message)
 {
     public int Status => status;
+    public string? Code => code;
+
+    public static RuleError KeyConflict() =>
+        new("This request key belongs to a different request.", 409, "idempotency_conflict");
 }
 
 public static class Rules
 {
     public static DateTime HoldUntil(DateTime now, DateTime start, int available)
     {
-        if (now >= start) throw new RuleError("Registration has closed.");
-        if (available <= 0) throw new RuleError("The last seat has been taken.");
+        if (now >= start) throw new RuleError("Registration has closed.", code: "registration_closed");
+        if (available <= 0) throw new RuleError("The last seat has been taken.", code: "session_full");
         return now.AddMinutes(5) < start ? now.AddMinutes(5) : start;
     }
 
@@ -24,7 +28,7 @@ public static class Rules
     public static void CheckWindow(string status, DateTime now, DateTime start, DateTime end)
     {
         if (status != "confirmed") throw new RuleError("A confirmed booking is required.");
-        if (now < start || now >= end) throw new RuleError("The exam is not open.");
+        if (now < start || now >= end) throw new RuleError("The exam is not open.", code: "exam_closed");
     }
 
     public static string ValidateAnswer(string status, DateTime now, DateTime start, DateTime end, string? answer)
