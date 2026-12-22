@@ -28,3 +28,16 @@ Operators cannot upload executable scripts, SQL or arbitrary HTML, weaken access
 The configuration editor would require a verified operator role scoped to one business. Each revision would record its author and require server-side validation. Customers could never select a payment outcome, edit availability policies or choose a staff role. Preview would run against synthetic data with no live credentials.
 
 Each booking retains the policy revision and quoted price accepted at checkout. Publishing cannot shorten an existing hold or silently move a confirmed guest. The operator can review an audit log and roll back future availability to a previous revision.
+
+## How the restaurant settings would be stored
+
+The form would publish a policy row keyed by business and revision. Typed columns hold durations and deposit amounts. Validated JSONB describes optional fields such as the high-chair checkbox. Resources keep stable IDs across revisions.
+
+For example, booking 501 at restaurant 7 references revision 3 and seats four guests at 18:00. It creates two active allocation rows in one transaction.
+
+| Business | Booking | Table | Occupied on May 1, local time |
+| --- | --- | --- | --- |
+| 7 | 501 | A | 18:00–19:45 |
+| 7 | 501 | B | 18:00–19:45 |
+
+Both intervals include cleanup. A PostgreSQL exclusion constraint on business, resource and overlapping time ranges would block B alone at 19:30 and allow it at 19:45. Cancelling or expiring a hold releases its allocations while preserving booking history.
