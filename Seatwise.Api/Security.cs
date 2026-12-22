@@ -2,16 +2,18 @@ using System.Threading.RateLimiting;
 
 namespace Seatwise;
 
-public sealed class Security
+public sealed class Security : IDisposable
 {
     // One small bucket per verified demo account. Reserve independent submission capacity.
     private readonly PartitionedRateLimiter<HttpContext> Writes =
         PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
         {
-            var answer = ctx.Request.Path.Value!.EndsWith("/submit", StringComparison.OrdinalIgnoreCase);
+            var answer = ctx.GetEndpoint()?.Metadata.GetMetadata<FinalSubmission>() != null;
             return RateLimitPartition.GetFixedWindowLimiter($"{ctx.User.Identity?.Name}:{answer}",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = answer ? 12 : 30, Window = TimeSpan.FromMinutes(1) });
         });
+
+    public void Dispose() => Writes.Dispose();
 
     public static async Task Headers(HttpContext ctx, RequestDelegate next)
     {

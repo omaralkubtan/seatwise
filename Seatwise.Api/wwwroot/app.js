@@ -115,7 +115,7 @@ function countdown() {
       label.removeAttribute('data-until');
       if (dialog.open && dialog.contains(label)) {
         dialog.close();
-        notify('Your hold expired. No charge was made.');
+        notify('The hold timer ended. Check My bookings for the payment result.');
       }
       load(true);
     }
@@ -134,7 +134,18 @@ async function load(quiet = false) {
     if (view === 'staff') {
       const options = await api('staff/sessions');
       if (current !== version) return;
-      sessionId ??= options[0].id;
+      if (!options.length) {
+        sessionId = null;
+        $('#filters').replaceChildren();
+        $('#pages').replaceChildren();
+        $('#content').innerHTML = '<div class="empty">No sessions to report on yet. <button data-action="refresh">Refresh</button></div>';
+        return;
+      }
+      if (!options.some(option => option.id === sessionId)) {
+        sessionId = options[0].id;
+        page = 1;
+        cursors = [0];
+      }
       const data = await api(`staff/sessions/${sessionId}/missing?after=${cursors[page-1]}`);
       if (current !== version) return;
       next = data.next;

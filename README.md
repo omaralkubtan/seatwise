@@ -103,7 +103,9 @@ API problem responses include a stable `code` and a request `traceId`. For examp
 
 ## Code map
 
-- [Program](Seatwise.Api/Program.cs) wires routes, limits and policies. [Access](Seatwise.Api/Access.cs), [Security](Seatwise.Api/Security.cs) and [Operator](Seatwise.Api/Operator.cs) cover enrollment, sessions and request checks.
-- [Rules](Seatwise.Api/Rules.cs) holds decisions and the provider model. [BookingService](Seatwise.Api/BookingService.cs) owns the transactions and worker.
+- [Program](Seatwise.Api/Program.cs) configures services, policies and middleware. [Endpoints](Seatwise.Api/Endpoints.cs) maps HTTP requests to operations. [ApiErrors](Seatwise.Api/ApiErrors.cs) defines problem codes.
+- [Access](Seatwise.Api/Access.cs), [Security](Seatwise.Api/Security.cs) and [Operator](Seatwise.Api/Operator.cs) cover enrollment, sessions and request checks.
+- [Rules](Seatwise.Api/Rules.cs) contains business decisions you can test without PostgreSQL. [BookingService](Seatwise.Api/BookingService.cs) owns holds, cancellations and payment initiation. [ExamService](Seatwise.Api/ExamService.cs) owns drafts and submission.
+- [PaymentSettlement](Seatwise.Api/PaymentSettlement.cs) applies immediate and delayed results using the same settlement logic. [Workers](Seatwise.Api/Workers.cs) schedules payment processing and expired draft cleanup independently.
 - [Queries](Seatwise.Api/Queries.cs) and [SQL](Seatwise.Api/Sql) contain the read models, schema, seed and staff report.
 - [UI](Seatwise.Api/wwwroot) is served by the API. [Tests](Seatwise.Tests) exercise business rules, HTTP behavior and PostgreSQL concurrency.

@@ -9,6 +9,23 @@ using Seatwise;
 public partial class ApiTests
 {
     [Fact]
+    public async Task Submission_budget_follows_the_endpoint_and_leaves_draft_capacity()
+    {
+        var id = await admin.ExecuteScalarAsync<Guid>("SELECT id FROM bookings WHERE student_id=1");
+        var url = $"/api/bookings/{id}";
+        for (var i = 0; i < 12; i++)
+        {
+            var invalid = await alex.PostAsJsonAsync(url + "/submit", new { answer = "" });
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        }
+        var limited = await alex.PostAsJsonAsync(url + "/submit/", new { answer = "final" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.NotNull(limited.Headers.RetryAfter);
+        (await alex.PostAsJsonAsync(url + "/draft", new { answer = "draft", revision = 0 })).EnsureSuccessStatusCode();
+        Assert.Equal(0, await admin.ExecuteScalarAsync<int>("SELECT count(*) FROM submissions WHERE booking_id=@id", new { id }));
+    }
+
+    [Fact]
     public async Task Cancelling_a_confirmed_booking_releases_the_seat_and_removes_it_from_the_report()
     {
         var session = await Session();
@@ -55,7 +72,7 @@ public partial class ApiTests
         Assert.Equal(HttpStatusCode.NotFound, (await alex.GetAsync(url + "/question")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await alex.PostAsJsonAsync(url + "/draft", draft)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await alex.PostAsJsonAsync(url + "/submit", new { answer = "late" })).StatusCode);
-        await factory.Services.GetRequiredService<BookingService>().ClearOldDrafts(default);
+        await factory.Services.GetRequiredService<ExamService>().ClearOldDrafts(default);
         Assert.Equal(0, await admin.ExecuteScalarAsync<int>("SELECT count(*) FROM drafts"));
     }
 
@@ -231,7 +248,7 @@ public partial class ApiTests
         var body = new { attemptId = Guid.NewGuid() };
         Assert.Equal(HttpStatusCode.Accepted, (await alex.PostAsJsonAsync(url, body)).StatusCode);
         await admin.ExecuteAsync("UPDATE bookings SET expires_at=now() WHERE id=@id; UPDATE payments SET due_at=now()", new { id });
-        await factory.Services.GetRequiredService<BookingService>().ResolveDuePayments();
+        await factory.Services.GetRequiredService<PaymentSettlement>().ResolveDuePayments();
         Assert.Equal("voided", await admin.QuerySingleAsync<string>("SELECT outcome FROM payments"));
         await Hold(jamie, session);
     }
@@ -253,7 +270,7 @@ public partial class ApiTests
         var db = factory.Services.GetRequiredService<NpgsqlDataSource>();
         await using (var conn = await db.OpenConnectionAsync())
             await conn.ExecuteAsync("UPDATE payments SET due_at=now()");
-        var worker = factory.Services.GetRequiredService<BookingService>();
+        var worker = factory.Services.GetRequiredService<PaymentSettlement>();
         await worker.ResolveDuePayments();
         Assert.Equal("confirmed", await admin.ExecuteScalarAsync<string>("SELECT status FROM bookings WHERE id=@second", new { second }));
         await tx.RollbackAsync();

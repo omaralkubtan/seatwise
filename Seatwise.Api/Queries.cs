@@ -90,14 +90,16 @@ public static class Queries
             """);
     }
 
+    private sealed record MissingStudent(int Id, string Name);
+
     public static async Task<object> Missing(NpgsqlDataSource db, int sessionId, int after = 0, int size = 10)
     {
         if (after < 0 || size is < 1 or > 100) throw new RuleError("Invalid cursor or page size.", 400);
         await using var connection = await db.OpenConnectionAsync();
         if (!await connection.ExecuteScalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM sessions WHERE id=@sessionId)", new { sessionId }))
             throw new RuleError("Session not found.", 404);
-        var rows = (await connection.QueryAsync(Report, new { sessionId, after, take = size + 1 })).ToList();
-        int? next = rows.Count > size ? (int)rows[size - 1].id : null;
+        var rows = (await connection.QueryAsync<MissingStudent>(Report, new { sessionId, after, take = size + 1 })).ToList();
+        int? next = rows.Count > size ? rows[size - 1].Id : null;
         return new { items = rows.Take(size), next };
     }
 }

@@ -6,6 +6,25 @@ public class RulesTests
     private static readonly DateTime End = Start.AddHours(2);
 
     [Fact]
+    public void Limits_are_checked_before_adding_a_new_hold_or_attempt()
+    {
+        Rules.CheckUnpaidLimit(2);
+        Assert.Throws<RuleError>(() => Rules.CheckUnpaidLimit(3));
+        Rules.CheckAttemptLimit(4);
+        Assert.Throws<RuleError>(() => Rules.CheckAttemptLimit(5));
+    }
+
+    [Fact]
+    public void Drafts_may_be_cleared_but_require_valid_text_and_revision()
+    {
+        Rules.ValidateDraft(new DraftRequest("", 1));
+        Rules.ValidateDraft(new DraftRequest(new string('x', 4000), 0));
+        foreach (var answer in new[] { null, "a\0b", new string('x', 4001) })
+            Assert.Equal(400, Assert.Throws<RuleError>(() => Rules.ValidateDraft(new DraftRequest(answer, 0))).Status);
+        Assert.Throws<RuleError>(() => Rules.ValidateDraft(new DraftRequest("a", -1)));
+    }
+
+    [Fact]
     public void Holds_are_capped_by_both_deadlines()
     {
         Assert.Equal(Start.AddMinutes(-5), Rules.HoldUntil(Start.AddMinutes(-10), Start, 1));

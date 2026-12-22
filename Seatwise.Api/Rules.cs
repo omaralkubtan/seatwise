@@ -11,11 +11,36 @@ public sealed class RuleError(string message, int status = 409, string? code = n
 
 public static class Rules
 {
+    private const int MaxUnpaidBookings = 3;
+    private const int MaxPaymentAttempts = 5;
+    private const int MaxAnswerLength = 4000;
+
+    public static void CheckUnpaidLimit(int unpaid)
+    {
+        if (unpaid >= MaxUnpaidBookings)
+            throw new RuleError($"Finish or release one of your {MaxUnpaidBookings} unpaid seats first.");
+    }
+
+    public static void CheckAttemptLimit(int attempts)
+    {
+        if (attempts >= MaxPaymentAttempts)
+            throw new RuleError("Payment attempt limit reached. Release the seat and book again.");
+    }
+
+    public static void ValidateDraft(DraftRequest draft)
+    {
+        // Clearing the text is valid for a draft. Final answers must be nonblank.
+        if (draft.Answer is null || draft.Answer.Length > MaxAnswerLength ||
+            draft.Answer.Contains('\0') || draft.Revision < 0)
+            throw new RuleError("Invalid draft.", 400);
+    }
+
     public static DateTime HoldUntil(DateTime now, DateTime start, int available)
     {
         if (now >= start) throw new RuleError("Registration has closed.", code: "registration_closed");
         if (available <= 0) throw new RuleError("The last seat has been taken.", code: "session_full");
-        return now.AddMinutes(5) < start ? now.AddMinutes(5) : start;
+        var deadline = now.AddMinutes(5);
+        return deadline < start ? deadline : start;
     }
 
     public static void CanCancel(string status, DateTime now, DateTime start)
@@ -34,7 +59,7 @@ public static class Rules
     public static string ValidateAnswer(string status, DateTime now, DateTime start, DateTime end, string? answer)
     {
         CheckWindow(status, now, start, end);
-        if (string.IsNullOrWhiteSpace(answer) || answer.Length > 4000 || answer.Contains('\0'))
+        if (string.IsNullOrWhiteSpace(answer) || answer.Length > MaxAnswerLength || answer.Contains('\0'))
             throw new RuleError("Enter an answer of up to 4,000 characters.", 400);
         return answer.Trim();
     }

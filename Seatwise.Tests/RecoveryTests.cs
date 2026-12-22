@@ -90,7 +90,7 @@ public partial class ApiTests
             UPDATE payments SET will_approve=true,
                 due_at=now()-CASE WHEN booking_id=@first THEN interval '2 seconds' ELSE interval '1 second' END
             """, new { first });
-        var service = factory.Services.GetRequiredService<BookingService>();
+        var service = factory.Services.GetRequiredService<PaymentSettlement>();
         await service.ResolveDuePayments();
         Assert.True(await admin.QuerySingleAsync<bool>("""
             SELECT outcome IS NULL AND failures>0 AND retry_at IS NOT NULL AND b.status='pending'

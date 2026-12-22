@@ -198,7 +198,7 @@ public partial class ApiTests : IAsyncLifetime
             await Hold(jamie, session);
         }
         await admin.ExecuteAsync("UPDATE payments SET due_at=now()");
-        var service = factory.Services.GetRequiredService<BookingService>();
+        var service = factory.Services.GetRequiredService<PaymentSettlement>();
         await Task.WhenAll(service.ResolveDuePayments(), service.ResolveDuePayments());
         Assert.Equal(expected, await admin.ExecuteScalarAsync<string>("SELECT status FROM bookings WHERE id=@id", new { id }));
         if (expire) Assert.Equal("voided", await admin.ExecuteScalarAsync<string>("SELECT outcome FROM payments"));
